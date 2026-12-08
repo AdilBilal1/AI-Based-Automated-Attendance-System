@@ -1,0 +1,26 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Downloaded model weights are reproducible from scripts/download_models.py.
+models/*.onnx
+models/*.pth
+models/*.pt
+models/*.bin
+
+# Runtime data, encryption keys, validation images and secrets
+data/
+logs/
+validation_data/
+.env
+*.key
+*.pem
+secrets/
+.streamlit/secrets.toml
+
+# Editor files
+.idea/
+.vscode/

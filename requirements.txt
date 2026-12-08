@@ -1,0 +1,7 @@
+# Core requirements for the registration/enrollment phase.
+# PyTorch CPU is installed separately from requirements-torch-cpu.txt.
+opencv-contrib-python>=4.8,<6
+numpy>=1.24,<3
+cryptography>=42
+streamlit>=1.39
+pytest>=8
