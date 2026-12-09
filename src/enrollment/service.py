@@ -27,6 +27,7 @@ from src.db.repositories import (
 from src.enrollment.face_encoder import DetectedFace, FaceEncoder
 from src.enrollment.quality import QualityReport, assess_face
 from src.errors import (
+    ApplicationError,
     ConsentRequiredError,
     DuplicateRollNumberError,
     EnrollmentIncompleteError,
@@ -395,8 +396,13 @@ class EnrollmentService:
             deleted = StudentRepository.delete(conn, student_id)
             if not deleted:
                 raise StudentNotFoundError(f"No student with id {student_id}")
-        # Rebuild the DB so deleted pages are not left in free pages.
-        self.database.vacuum()
+        # Rebuild the DB so deleted pages are not left in free pages. The
+        # deletion already committed, so a busy database must not be reported
+        # as a failed deletion; secure_delete is enabled on every connection.
+        try:
+            self.database.vacuum()
+        except ApplicationError:
+            pass
         return DeletedStudent(
             student_id=student_id,
             roll_number=student.roll_number,

@@ -11,6 +11,9 @@ models/*.pth
 models/*.pt
 models/*.bin
 
+# Build/distribution archives
+*.zip
+
 # Runtime data, encryption keys, validation images and secrets
 data/
 logs/

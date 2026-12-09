@@ -1,0 +1,11 @@
+# Lightweight defaults for low-end laptops and single-station deployments.
+# Edit or remove this file during active development if you want live
+# source reloads; file watching is disabled here to save CPU and RAM.
+
+[server]
+fileWatcherType = "none"
+maxUploadSize = 5
+enableXsrfProtection = true
+
+[browser]
+gatherUsageStats = false

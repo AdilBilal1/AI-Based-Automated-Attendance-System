@@ -7,17 +7,11 @@ frames or face images.
 
 from __future__ import annotations
 
-import atexit
-
 import cv2
 import numpy as np
 import streamlit as st
 
-from src.config import (
-    RecognitionSettings,
-    resolve_db_path,
-    resolve_key_path,
-)
+from src.config import RecognitionSettings, resolve_key_path
 from src.db.database import Database
 from src.enrollment.face_encoder import FaceEncoder
 from src.errors import ApplicationError, KeyManagementError
@@ -25,6 +19,7 @@ from src.recognition.service import FrameRecognition, RecognitionService
 from src.recognition.visualize import draw_frame_result
 from src.security.embedding_cipher import EmbeddingCipher
 from src.security.key_manager import key_location_warning
+from src.ui.resources import get_camera_manager, get_database, get_encoder
 from src.ui.threaded_camera import ThreadedCamera
 
 CAMERA_ENABLED_KEY = "recognition_camera_enabled"
@@ -34,9 +29,8 @@ CAMERA_ENABLED_KEY = "recognition_camera_enabled"
 def _get_services() -> tuple[
     RecognitionService, RecognitionSettings, Database, str, str, str | None
 ]:
-    database = Database(resolve_db_path())
-    database.initialize()
-    encoder = FaceEncoder.from_pretrained()
+    database = get_database()
+    encoder = get_encoder()
     key_path = resolve_key_path()
     # Do not silently create a new key: a fresh key cannot decrypt existing
     # enrollments, and it would hide the real problem. A missing key is only
@@ -58,13 +52,6 @@ def _get_services() -> tuple[
         str(key_path),
         key_error,
     )
-
-
-@st.cache_resource(show_spinner=False)
-def _get_camera(index: int = 0) -> ThreadedCamera:
-    camera = ThreadedCamera(index)
-    atexit.register(camera.stop)
-    return camera
 
 
 def _results_rows(result: FrameRecognition) -> list[dict[str, object]]:
@@ -91,12 +78,12 @@ def _render_live(
     threshold: float,
     ambiguity_margin: float,
 ) -> None:
-    if st.session_state.get(CAMERA_ENABLED_KEY, True):
+    camera_enabled = bool(st.session_state.get(CAMERA_ENABLED_KEY, True))
+    if camera_enabled:
         if not camera.is_running:
             camera.start()
     else:
         st.info("Camera is stopped. Click **Retry camera** to resume.")
-        return
 
     @st.fragment(run_every=0.25)
     def live_fragment() -> None:
@@ -127,7 +114,7 @@ def _render_live(
         st.image(
             cv2.cvtColor(preview, cv2.COLOR_BGR2RGB),
             channels="RGB",
-            use_container_width=True,
+            width="stretch",
         )
 
         if not result.faces:
@@ -147,10 +134,11 @@ def _render_live(
             st.dataframe(
                 _results_rows(result),
                 hide_index=True,
-                use_container_width=True,
+                width="stretch",
             )
 
-    live_fragment()
+    if camera_enabled:
+        live_fragment()
 
     col1, col2 = st.columns(2)
     with col1:
@@ -263,7 +251,7 @@ def render() -> None:
         )
         return
 
-    camera = _get_camera(0)
+    camera = get_camera_manager().get(0)
     _render_live(service, camera, threshold, ambiguity_margin)
 
     with st.expander("Camera fallback: browser snapshot"):
@@ -296,13 +284,13 @@ def render() -> None:
                     st.image(
                         cv2.cvtColor(preview, cv2.COLOR_BGR2RGB),
                         channels="RGB",
-                        use_container_width=True,
+                        width="stretch",
                     )
                     if result.faces:
                         st.dataframe(
                             _results_rows(result),
                             hide_index=True,
-                            use_container_width=True,
+                            width="stretch",
                         )
                     else:
                         st.info("No face was detected in the snapshot.")

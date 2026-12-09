@@ -142,6 +142,23 @@ def _validate_status(status: str) -> str:
     return cleaned
 
 
+def _csv_safe(value: object) -> object:
+    """Neutralise spreadsheet formula injection in exported text cells.
+
+    A cell beginning with =, +, -, @, TAB or CR is interpreted as a formula by
+    spreadsheet applications. Prefixing it with an apostrophe keeps the text
+    visible while preventing execution. Numeric values are left untouched.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)):
+        return value
+    text = str(value)
+    if text[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
 class AttendanceService:
     """Course, session, live attendance, admin correction and CSV export."""
 
@@ -398,10 +415,16 @@ class AttendanceService:
                 liveness=liveness_result,
             )
 
+        # The liveness step already detected exactly one face on this frame;
+        # reuse that detection instead of running YuNet a second time.
+        detected_faces = (
+            [liveness_result.face] if liveness_result.face is not None else None
+        )
         recognition_result = recognition_service.recognize_frame(
             frame,
             threshold=recognition_threshold,
             ambiguity_margin=ambiguity_margin,
+            detected_faces=detected_faces,
         )
         if len(recognition_result.faces) == 0:
             return AttendanceMarkOutcome(
@@ -840,19 +863,19 @@ class AttendanceService:
             writer.writerow(
                 [
                     item.attendance_id,
-                    item.roll_number,
-                    item.full_name,
-                    item.course_code,
-                    item.course_name,
+                    _csv_safe(item.roll_number),
+                    _csv_safe(item.full_name),
+                    _csv_safe(item.course_code),
+                    _csv_safe(item.course_name),
                     item.session_id,
-                    item.session_date,
-                    item.start_time,
-                    item.end_time,
-                    item.status,
-                    item.source,
-                    item.marked_at,
-                    item.marked_by,
-                    item.note,
+                    _csv_safe(item.session_date),
+                    _csv_safe(item.start_time),
+                    _csv_safe(item.end_time),
+                    _csv_safe(item.status),
+                    _csv_safe(item.source),
+                    _csv_safe(item.marked_at),
+                    _csv_safe(item.marked_by),
+                    _csv_safe(item.note),
                 ]
             )
         return buffer.getvalue()

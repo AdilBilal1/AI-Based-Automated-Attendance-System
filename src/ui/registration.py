@@ -6,14 +6,13 @@ encryption live under ``src/`` and can be tested without Streamlit.
 
 from __future__ import annotations
 
-import atexit
 from datetime import date
 
 import cv2
 import numpy as np
 import streamlit as st
 
-from src.config import EnrollmentSettings, resolve_db_path, resolve_key_path
+from src.config import EnrollmentSettings, resolve_key_path
 from src.db.database import Database
 from src.enrollment.face_encoder import FaceEncoder
 from src.enrollment.quality import assess_face, prompt_for
@@ -27,6 +26,7 @@ from src.enrollment.service import (
 from src.errors import ApplicationError
 from src.security.embedding_cipher import EmbeddingCipher
 from src.security.key_manager import key_location_warning
+from src.ui.resources import get_camera_manager, get_database, get_encoder
 from src.ui.threaded_camera import ThreadedCamera
 
 SESSION_KEY = "active_enrollment_session"
@@ -38,21 +38,13 @@ LAST_RESULT_KEY = "last_enrollment_result"
 def _get_services() -> tuple[
     EnrollmentService, FaceEncoder, EnrollmentSettings, Database, str, str
 ]:
-    database = Database(resolve_db_path())
-    database.initialize()
-    encoder = FaceEncoder.from_pretrained()
+    database = get_database()
+    encoder = get_encoder()
     key_path = resolve_key_path()
     cipher = EmbeddingCipher.from_key_file(key_path)
     settings = EnrollmentSettings()
     service = EnrollmentService(database, encoder, cipher, settings)
     return service, encoder, settings, database, str(database.path), str(key_path)
-
-
-@st.cache_resource(show_spinner=False)
-def _get_camera(index: int = 0) -> ThreadedCamera:
-    camera = ThreadedCamera(index)
-    atexit.register(camera.stop)
-    return camera
 
 
 def _draw_preview(
@@ -64,21 +56,21 @@ def _draw_preview(
     preview = frame.copy()
     message: str | None = None
     ready = False
+    single_report = None
 
     if len(faces) == 0:
         message = "No face detected. Center one face in the frame."
     elif len(faces) > 1:
         message = f"{len(faces)} faces detected. Only one person may be enrolled."
     else:
-        report = assess_face(frame, faces[0], settings)
-        ready = report.accepted
-        message = report.reason_text
+        single_report = assess_face(frame, faces[0], settings)
+        ready = single_report.accepted
+        message = single_report.reason_text
 
     for face in faces:
         x, y, w, h = face.box
-        if len(faces) == 1:
-            report = assess_face(frame, face, settings)
-            color = (40, 180, 40) if report.accepted else (0, 165, 255)
+        if single_report is not None:
+            color = (40, 180, 40) if single_report.accepted else (0, 165, 255)
         else:
             color = (0, 0, 255)
         cv2.rectangle(preview, (x, y), (x + w, y + h), color, 2)
@@ -149,7 +141,7 @@ def _render_live_capture(
         st.image(
             cv2.cvtColor(preview, cv2.COLOR_BGR2RGB),
             channels="RGB",
-            use_container_width=True,
+            width="stretch",
         )
 
         if message:
@@ -298,7 +290,7 @@ def _render_registration_tab(
         f"Enrolling **{registration.full_name}** ({registration.roll_number}) "
         f"for **{registration.course}**."
     )
-    camera = _get_camera(0)
+    camera = get_camera_manager().get(0)
     _render_live_capture(service, encoder, settings, session, camera)
 
 
@@ -334,7 +326,7 @@ def _render_delete_tab(service: EnrollmentService) -> None:
             for item in summaries
         ],
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
     )
 
     with st.form("delete_student_form"):

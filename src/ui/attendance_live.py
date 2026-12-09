@@ -7,8 +7,6 @@ recognition users cannot modify attendance records from this page.
 
 from __future__ import annotations
 
-import atexit
-
 import cv2
 import numpy as np
 import streamlit as st
@@ -21,17 +19,19 @@ from src.attendance.service import (
 from src.config import (
     LivenessSettings,
     RecognitionSettings,
-    resolve_db_path,
     resolve_key_path,
 )
-from src.db.database import Database
-from src.enrollment.face_encoder import FaceEncoder
 from src.errors import ApplicationError, KeyManagementError
-from src.liveness.passive import PassiveLivenessDetector
 from src.liveness.service import LivenessService
 from src.liveness.visualize import draw_liveness_result
 from src.recognition.service import RecognitionService
 from src.security.embedding_cipher import EmbeddingCipher
+from src.ui.resources import (
+    get_camera_manager,
+    get_database,
+    get_encoder,
+    get_passive_detector,
+)
 from src.ui.threaded_camera import ThreadedCamera
 
 CAMERA_ENABLED_KEY = "attendance_camera_enabled"
@@ -47,12 +47,11 @@ def _get_services() -> tuple[
     RecognitionSettings,
     str | None,
 ]:
-    database = Database(resolve_db_path())
-    database.initialize()
-    encoder = FaceEncoder.from_pretrained()
+    database = get_database()
+    encoder = get_encoder()
 
     liveness_settings = LivenessSettings.from_env()
-    passive_detector = PassiveLivenessDetector.from_pretrained(liveness_settings)
+    passive_detector = get_passive_detector()
     liveness_service = LivenessService(encoder, passive_detector, liveness_settings)
 
     key_error: str | None = None
@@ -75,13 +74,6 @@ def _get_services() -> tuple[
         recognition_settings,
         key_error,
     )
-
-
-@st.cache_resource(show_spinner=False)
-def _get_camera(index: int = 0) -> ThreadedCamera:
-    camera = ThreadedCamera(index)
-    atexit.register(camera.stop)
-    return camera
 
 
 def _render_outcome(outcome: AttendanceMarkOutcome) -> None:
@@ -175,7 +167,7 @@ def _render_live_camera(
         st.image(
             cv2.cvtColor(preview, cv2.COLOR_BGR2RGB),
             channels="RGB",
-            use_container_width=True,
+            width="stretch",
         )
         _render_outcome(outcome)
 
@@ -251,14 +243,23 @@ def render() -> None:
         "Raw images are never saved."
     )
 
-    (
-        attendance_service,
-        liveness_service,
-        recognition_service,
-        liveness_settings,
-        recognition_settings,
-        key_error,
-    ) = _get_services()
+    with st.spinner("Loading models, attendance storage and encryption key..."):
+        try:
+            (
+                attendance_service,
+                liveness_service,
+                recognition_service,
+                liveness_settings,
+                recognition_settings,
+                key_error,
+            ) = _get_services()
+        except Exception as exc:
+            st.error(
+                "Could not initialize live attendance. "
+                f"{type(exc).__name__}: {exc}"
+            )
+            st.stop()
+            return
 
     if key_error:
         st.warning(
@@ -310,19 +311,19 @@ def render() -> None:
         camera_index = st.number_input(
             "Camera index", min_value=0, max_value=10, value=0, step=1
         )
-        if st.button("Reset liveness challenge", use_container_width=True):
+        if st.button("Reset liveness challenge", width="stretch"):
             liveness_service.reset()
             liveness_service.start()
             st.rerun()
 
-        camera = _get_camera(int(camera_index))
+        camera = get_camera_manager().get(int(camera_index))
         col_a, col_b = st.columns(2)
         with col_a:
-            if st.button("Start / Retry camera", use_container_width=True):
+            if st.button("Start / Retry camera", width="stretch"):
                 st.session_state[CAMERA_ENABLED_KEY] = True
                 camera.start()
         with col_b:
-            if st.button("Stop camera", use_container_width=True):
+            if st.button("Stop camera", width="stretch"):
                 st.session_state[CAMERA_ENABLED_KEY] = False
                 camera.stop()
 
@@ -364,7 +365,7 @@ def render() -> None:
                     }
                     for r in records
                 ],
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
         else:

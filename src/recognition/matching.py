@@ -21,7 +21,7 @@ This is intentionally conservative: a wrong identification is worse than an
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 import numpy as np
@@ -72,18 +72,40 @@ def cosine_similarity(
 
 @dataclass(frozen=True)
 class StudentTemplates:
-    """All enrolled templates belonging to one student."""
+    """All enrolled templates belonging to one student.
+
+    Embeddings are L2-normalised once at construction time so that matching
+    only needs a single probe normalisation and cheap dot products per frame.
+    This matters on low-end CPUs where recognition runs several times a second.
+    """
 
     student_id: int
     full_name: str
     roll_number: str
     embeddings: tuple[np.ndarray, ...]
+    _unit_embeddings: tuple[np.ndarray, ...] = field(
+        init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if not self.embeddings:
             raise EmbeddingValidationError(
                 f"Student {self.student_id} has no enrolled embeddings"
             )
+        units: list[np.ndarray] = []
+        for embedding in self.embeddings:
+            vector = np.asarray(embedding, dtype=np.float32).reshape(-1)
+            if not np.all(np.isfinite(vector)):
+                raise EmbeddingValidationError(
+                    f"Student {self.student_id} has a non-finite embedding"
+                )
+            norm = float(np.linalg.norm(vector))
+            if norm == 0.0:
+                raise EmbeddingValidationError(
+                    f"Student {self.student_id} has a zero-norm embedding"
+                )
+            units.append(np.ascontiguousarray(vector / norm))
+        object.__setattr__(self, "_unit_embeddings", tuple(units))
 
 
 @dataclass(frozen=True)
@@ -123,14 +145,25 @@ def match_embedding(
     ordered by student id so repeated runs are deterministic.
     """
     vector = validate_embedding(probe, dimension=dimension, label="probe embedding")
+    probe_norm = float(np.linalg.norm(vector))
+    if probe_norm == 0.0:
+        raise EmbeddingValidationError("Cannot compare a zero-norm embedding")
+    unit_probe = vector / probe_norm
+
     matches: list[StudentMatch] = []
     for student in students:
         if not student.embeddings:
             continue
-        best = max(
-            cosine_similarity(vector, template, dimension=dimension)
-            for template in student.embeddings
-        )
+        best = -1.0
+        for template in student._unit_embeddings:
+            if template.size != dimension:
+                raise EmbeddingValidationError(
+                    f"second embedding must contain {dimension} values, "
+                    f"got {template.size}"
+                )
+            score = float(np.clip(np.dot(unit_probe, template), -1.0, 1.0))
+            if score > best:
+                best = score
         matches.append(
             StudentMatch(
                 student_id=student.student_id,

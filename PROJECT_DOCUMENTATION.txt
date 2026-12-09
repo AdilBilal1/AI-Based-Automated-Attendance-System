@@ -1,0 +1,666 @@
+================================================================================
+AUTOMATED ATTENDANCE VIA FACE RECOGNITION
+Complete Project Documentation
+================================================================================
+
+Version: 1.0 (stabilisation, optimisation and hardening pass)
+Last updated: 2026-12-09
+Project type: Python / Streamlit / OpenCV / PyTorch CPU application
+Purpose: University assignment (Phases 1-5) implementing student enrollment,
+         real-time face recognition, passive + active liveness checks, and
+         attendance management with auditable administrator corrections.
+
+This document describes every feature in the project, how it works, how to
+install and use it, all configuration options, the administrator credentials
+that exist in the project, known limitations, and the complete summary of the
+improvements made in this pass.
+
+--------------------------------------------------------------------------------
+1. WHAT THE PROJECT DOES
+--------------------------------------------------------------------------------
+The application is a single-station (one camera, one computer) attendance
+system. A teacher or administrator can:
+
+1. Register a student and enroll their face.
+2. Store only encrypted 128-dimensional face embeddings, never raw images.
+3. Recognize enrolled students in real time through a webcam.
+4. Run passive anti-spoofing and randomized active liveness challenges.
+5. Create courses and class sessions.
+6. Mark attendance from a live, liveness-verified face.
+7. Correct attendance manually with a mandatory reason and an audit trail.
+8. Export attendance records as CSV.
+9. Delete a student and all biometric data on request.
+
+The project follows a strict layering rule: UI pages only render; all business
+logic lives in UI-independent service modules under src/. This allows the same
+logic to be used by the Streamlit UI, command-line scripts, and tests.
+
+--------------------------------------------------------------------------------
+2. FEATURES AND HOW EACH ONE WORKS
+--------------------------------------------------------------------------------
+
+2.1 Student registration and face enrollment (Phase 2)
+-------------------------------------------------------
+Files: app.py, src/ui/registration.py, src/enrollment/*, src/db/repositories.py
+
+How it works:
+- The teacher fills in full name, university roll number, course, and
+  registration date.
+- Explicit biometric consent is mandatory. Enrollment is refused without it.
+- Roll numbers are unique and case-insensitive (SQLite COLLATE NOCASE +
+  UNIQUE constraint).
+- The webcam preview detects faces with YuNet (OpenCV).
+- Exactly one face is required.
+- Quality gates reject faces that are too small, low-confidence, blurry, too
+  dark, or overexposed.
+- Ten or more guided samples are collected (maximum 20). Prompts ask for
+  frontal, left/right turn, up/down, smile, distance, and lighting variation.
+- Each accepted frame is aligned with SFace and converted to a 128-D embedding.
+  The raw frame is discarded immediately and is never saved.
+- "Save enrollment" encrypts all embeddings with Fernet and writes the student,
+  consent record, and embeddings in one atomic SQLite transaction.
+- The browser-snapshot fallback can be used when the Python process cannot
+  access the server webcam.
+
+2.2 Student deletion (privacy / consent withdrawal)
+---------------------------------------------------
+Files: src/ui/registration.py, src/enrollment/service.py
+
+How it works:
+- The Delete tab lists registered students and their embedding counts.
+- The teacher must confirm that the student requested deletion or that the
+  retention period ended.
+- Deletion removes the student row; foreign keys cascade to the consent and
+  embedding rows.
+- The database is vacuumed afterwards on a best-effort basis so deleted pages
+  are not left behind. A busy database no longer reports a failed deletion,
+  because the deletion transaction has already committed.
+
+2.3 Real-time face recognition (Phase 3)
+----------------------------------------
+Files: pages/1_Recognition.py, src/ui/recognition.py,
+       src/recognition/service.py, src/recognition/matching.py
+
+How it works:
+- YuNet detects every face in the frame.
+- Each face is aligned and embedded with SFace.
+- Only active students with an explicit consent record are loaded.
+- Stored embeddings are decrypted in memory with the Fernet key.
+- For each student, the best (maximum) cosine similarity across that student's
+  templates is used.
+- If the best score is below the configured threshold, the face is "Unknown".
+- If the best two students are within the ambiguity margin, the face is
+  "Ambiguous" and assigned to nobody.
+- Otherwise the best student is shown with name, roll number and score.
+- The recognition page never records attendance and never saves images.
+- The threshold and ambiguity margin can be changed live in the sidebar.
+- "Reload enrolled faces" re-reads newly enrolled students.
+
+2.4 Passive liveness / anti-spoofing (Phase 4)
+----------------------------------------------
+Files: pages/2_Liveness.py, src/ui/liveness.py, src/liveness/passive.py
+
+How it works:
+- The detected face box is expanded by the upstream MiniFASNetV2 convention
+  (2.7x around the centre), clipped to the frame, resized to 80x80, and passed
+  to the verified MiniFASNetV2 checkpoint with pixels in 0..255 (no /255).
+- Class 1 is treated as live. The live probability is compared to a
+  configurable threshold (default 0.5).
+- Model outputs are validated: exactly three probabilities, finite, in [0,1],
+  summing to 1, with the label and live score matching the argmax.
+- A passive failure means the presentation is treated as spoof-suspected.
+
+2.5 Active liveness challenges
+------------------------------
+Files: src/liveness/active.py, src/liveness/signals.py, src/liveness/combined.py
+
+How it works:
+- Each session randomly selects a unique subset of blink, turn-left, and
+  turn-right challenges and shuffles their order.
+- Head turns use the YuNet nose offset from the eye midpoint, normalized by
+  face width. The turn must be held and then returned to centre.
+- Blinks use a Laplacian texture heuristic around the eye regions: the texture
+  must drop (eyes closing) and then recover (eyes opening) relative to a
+  baseline.
+- Each challenge has a timeout and the whole session has a total timeout.
+- Exactly one face is required. Multiple faces reset progress and lead to
+  rejection; zero faces pause progress.
+- A liveness result is "verified" only when exactly one face is present, the
+  passive model is above threshold, and all active challenges passed. This is
+  evidence, not a guarantee against every presentation attack.
+
+2.6 Live attendance marking (Phase 5)
+-------------------------------------
+Files: pages/3_Live_Attendance.py, src/ui/attendance_live.py,
+       src/attendance/service.py
+
+How it works:
+- The page lists only currently active class sessions.
+- For each camera frame the full pipeline runs in this order:
+  1. Confirm the session is still active.
+  2. Run passive + active liveness.
+  3. Reject no face, multiple faces, failed liveness, or pending challenges.
+  4. Recognize exactly one face.
+  5. Require one unambiguous KNOWN student.
+  6. Inside a BEGIN IMMEDIATE transaction: confirm the student is active,
+     confirm the latest consent record allows processing, re-confirm the
+     session is active, and insert at most once per student and session.
+  7. Write an append-only audit entry.
+- Duplicate prevention is enforced both in application logic and by a database
+  UNIQUE(student_id, session_id) constraint, so concurrent requests cannot
+  create two records.
+- The browser-snapshot fallback exists for camera failures, but active liveness
+  normally needs a live sequence; a single snapshot is not a liveness proof.
+
+2.7 Administrator panel (Attendance Admin)
+-----------------------------------------
+Files: pages/4_Attendance_Admin.py, src/attendance/service.py,
+       src/db/attendance_repositories.py
+
+Tabs and features:
+- Course management: create, edit name/instructor, activate/deactivate courses.
+- Class-session management: schedule sessions (course, date, start, end),
+  start sessions, close sessions. Closed sessions cannot be reopened.
+- Attendance records: filter by course/session, search by name or roll number,
+  filter by status (present, absent, late, excused).
+- Administrator corrections:
+  - Manual attendance fallback for camera/recognition failures.
+  - Mandatory reason for manual marking and corrections.
+  - Cannot mark attendance on a closed session.
+  - Once-per-student-per-session rule still applies.
+  - Every correction appends an immutable audit row with old/new status,
+    timestamps, reason, administrator name, and UTC time.
+- CSV export: download all records for a selected session as RFC 4180 CSV.
+- The panel is locked behind a shared administrator passcode. See section 9
+  for credentials and how to change them.
+
+2.8 Command-line tools
+----------------------
+- scripts/enroll_cli.py: guided terminal webcam enrollment.
+  Controls: SPACE capture, U undo, F save, Q cancel.
+- scripts/recognize_cli.py: continuous terminal recognition. Q quits; R
+  reloads enrolled templates.
+- scripts/evaluate_recognition.py: offline FAR/FRR/precision/recall/F1 and
+  threshold-sweep evaluation on consented held-out data.
+- scripts/download_models.py: downloads the three official model files,
+  verifies exact size and SHA-256, and never substitutes another model.
+- scripts/test_models.py: verifies files, loads all models, and runs one
+  inference smoke test.
+
+2.9 Database and privacy model
+------------------------------
+Tables:
+- students: identity and enrollment metadata; unique case-insensitive roll
+  number.
+- consent_records: consent flag, date, retention policy text, policy version.
+- face_embeddings: encrypted Fernet token, dimension fixed at 128, model name
+  and version; cascades on student deletion.
+- courses: code, name, instructor, active flag.
+- class_sessions: course, date, start/end time, status, started/closed times.
+- attendance: one row per student/session with status, source, marker, note,
+  timestamps, and a UNIQUE(student_id, session_id) constraint.
+- attendance_audit: append-only history of marking, manual marking, and
+  corrections.
+
+Privacy:
+- Raw camera frames and crops are processed in memory only and are never
+  written to disk by the application.
+- Only encrypted embeddings are stored. Fernet provides authenticated
+  encryption, so modified ciphertext is rejected.
+- The encryption key defaults to ~/.config/face-attendance/embedding.key with
+  permissions 0600, outside the database and outside the repository. If the key
+  is lost, existing embeddings cannot be decrypted and students must re-enroll.
+- The database directory is 0700 and the database file 0600 on POSIX systems.
+- SQLite uses foreign keys, WAL journaling, secure_delete, and a busy timeout.
+
+--------------------------------------------------------------------------------
+3. INSTALLATION AND SETUP
+--------------------------------------------------------------------------------
+
+3.1 Requirements
+----------------
+- Python 3.12 is recommended (tested on 3.12.3).
+- A webcam accessible to the Python process (or use the browser-snapshot
+  fallback / CLI on a graphical desktop).
+- OpenCV with contrib modules (SFace is not in plain opencv-python).
+- CPU-only PyTorch for MiniFASNetV2.
+
+3.2 Fresh install
+-----------------
+cd "/home/adil/Downloads/AI/ASS 4"
+
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+pip install -r requirements-torch-cpu.txt
+
+The three model files are normally already in models/:
+  face_detection_yunet_2023mar.onnx
+  face_recognition_sface_2021dec.onnx
+  2.7_80x80_MiniFASNetV2.pth
+
+If they are missing or fail verification:
+  python scripts/download_models.py
+
+Verify:
+  python scripts/test_models.py
+
+3.3 Run the Streamlit application
+---------------------------------
+cd "/home/adil/Downloads/AI/ASS 4"
+source .venv/bin/activate
+streamlit run app.py
+
+Open the URL printed by Streamlit (usually http://localhost:8501).
+The sidebar navigates to:
+  - Registration (main page)
+  - 1_Recognition
+  - 2_Liveness
+  - 3_Live_Attendance
+  - 4_Attendance_Admin
+
+3.4 Run the tests
+-----------------
+source .venv/bin/activate
+python -m pytest tests -q
+
+Expected current result: 92 passed.
+
+--------------------------------------------------------------------------------
+4. DEPENDENCIES AND TECHNOLOGIES
+--------------------------------------------------------------------------------
+- Python 3.12
+- Streamlit >= 1.49 (web UI, multipage navigation, fragments, caching)
+- opencv-contrib-python >= 4.8, < 6 (YuNet detector, SFace recognizer,
+  drawing, webcam I/O)
+- numpy >= 1.24, < 3 (arrays, cosine similarity, image statistics)
+- cryptography >= 42 (Fernet authenticated encryption)
+- PyTorch CPU 2.15.0+cpu (MiniFASNetV2 inference)
+- pytest >= 8 (test suite)
+- SQLite (bundled with Python; database storage)
+- Pretrained models:
+  - YuNet face detector (MIT, OpenCV Zoo, 2023mar)
+  - SFace face recognizer (Apache-2.0, OpenCV Zoo, 2021dec)
+  - MiniFASNetV2 anti-spoofing (Apache-2.0, Silent-Face-Anti-Spoofing)
+
+Exact model URLs, sizes, hashes and licenses are in src/model_loader.py,
+docs/MODELS.md, models/README.md, and models/checksums.sha256.
+
+--------------------------------------------------------------------------------
+5. PROJECT STRUCTURE
+--------------------------------------------------------------------------------
+app.py                         Streamlit entry point (Registration)
+pages/                          Streamlit multipage entries
+  1_Recognition.py
+  2_Liveness.py
+  3_Live_Attendance.py
+  4_Attendance_Admin.py
+src/
+  config.py                    Paths, settings, environment variables
+  model_loader.py              Verified YuNet/SFace/MiniFASNet loading
+  minifasnet.py                MiniFASNetV2 network definition
+  errors.py                    User-safe application exceptions
+  db/                          SQLite wrapper, schema, repositories
+  security/                    Fernet key manager and embedding cipher
+  enrollment/                  Registration/enrollment services and camera
+  recognition/                 Matching policy and recognition service
+  liveness/                    Passive, active, combined liveness
+  attendance/                  Courses, sessions, attendance, audit, CSV
+  ui/                          Streamlit pages, shared resources, camera
+scripts/                       CLI enrollment, recognition, evaluation, models
+tests/                         92 automated tests
+models/                       Pretrained weights and checksums
+docs/                         Phase-specific design documents
+data/                         Local SQLite database (gitignored)
+.streamlit/config.toml        Low-end defaults (no file watcher, no telemetry)
+requirements.txt              Core Python dependencies
+requirements-torch-cpu.txt    CPU PyTorch wheel
+PROJECT_DOCUMENTATION.txt     This document
+
+--------------------------------------------------------------------------------
+6. CONFIGURATION AND CUSTOMISATION
+--------------------------------------------------------------------------------
+All settings are environment variables; no secret is stored in the source.
+
+Paths:
+- FACE_ATTENDANCE_DB_PATH
+  Override the SQLite database path (default: ./data/attendance.db).
+- FACE_ATTENDANCE_KEY_FILE
+  Override the Fernet key path (default:
+  ~/.config/face-attendance/embedding.key).
+- FACE_ATTENDANCE_MODELS_DIR
+  Override the model directory (default: ./models).
+- FACE_ATTENDANCE_ADMIN_PASSCODE
+  Administrator passcode (default: admin123 for local development).
+  Always set this for a shared or networked deployment.
+
+Recognition:
+- FACE_ATTENDANCE_RECOGNITION_THRESHOLD
+  Cosine similarity acceptance threshold (default 0.363, uncalibrated).
+- FACE_ATTENDANCE_RECOGNITION_AMBIGUITY_MARGIN
+  Required gap between best and second-best student (default 0.05).
+
+Liveness:
+- FACE_ATTENDANCE_PASSIVE_LIVE_THRESHOLD (default 0.5)
+- FACE_ATTENDANCE_LIVENESS_CHALLENGE_COUNT (default 2, allowed 1-3)
+- FACE_ATTENDANCE_LIVENESS_CHALLENGE_TIMEOUT (default 10 seconds)
+- FACE_ATTENDANCE_LIVENESS_HEAD_TURN_THRESHOLD (default 0.18)
+
+Enrollment and liveness thresholds are dataclass fields in src/config.py.
+They are deliberately conservative starting values, not validated accuracy
+claims. Calibrate them on consented validation data before consequential use.
+
+Streamlit configuration:
+- .streamlit/config.toml disables the source file watcher (lower CPU/RAM),
+  disables anonymous usage statistics, limits uploads to 5 MB, and keeps XSRF
+  protection enabled. During active development you can change
+  fileWatcherType back to "auto" or remove the file.
+
+UI thresholds:
+- The Recognition page exposes threshold and ambiguity margin sliders.
+- The Liveness page exposes the passive live threshold.
+- Live Attendance exposes passive threshold, recognition threshold, ambiguity
+  margin, and camera index.
+
+--------------------------------------------------------------------------------
+7. RUNNING EACH FEATURE (QUICK GUIDE)
+--------------------------------------------------------------------------------
+Enroll a student in the UI:
+1. Open Registration.
+2. Fill the form and tick biometric consent.
+3. Start enrollment, complete the guided samples, click Save enrollment.
+
+Enroll from a terminal:
+python scripts/enroll_cli.py --name "Student Name" --roll "BSCS-2026-001" \
+  --course "CS-301" --consent
+
+Recognize faces:
+- Open 1_Recognition and allow the server webcam, or use the browser snapshot.
+- Or run: python scripts/recognize_cli.py --threshold 0.40
+
+Test liveness:
+- Open 2_Liveness, press Start liveness check, and complete the randomized
+  blink/head-turn sequence.
+
+Mark attendance:
+1. Open 4_Attendance_Admin and unlock it with the administrator passcode.
+2. Create a course.
+3. Schedule a class session and press Start session.
+4. Open 3_Live_Attendance, select the active session, and let one student at a
+   time complete liveness and recognition.
+5. Watch the session attendance list update.
+6. Close the session in Attendance Admin when the class ends.
+
+Correct attendance:
+- In Attendance Admin, use Manual attendance fallback or Correct existing
+  attendance record. A reason is always required and every change is audited.
+
+Export CSV:
+- In Attendance Admin, open the CSV export tab, select the session, and click
+  Download session attendance CSV.
+
+--------------------------------------------------------------------------------
+8. ADMIN PANEL FEATURES AND INSTRUCTIONS
+--------------------------------------------------------------------------------
+Administrator access is a shared passcode, suitable for a single-station
+deployment. The "Admin name" field is an audit label; it is not a separate
+account and any non-empty name is accepted.
+
+Unlock:
+1. Open 4_Attendance_Admin.
+2. In the sidebar, enter an admin name (default "admin").
+3. Enter the administrator passcode.
+4. Click Unlock admin controls.
+
+Security behaviour:
+- Passcode comparison is constant-time (hmac.compare_digest).
+- Five failed attempts trigger a 30-second lockout for that browser session.
+- The sidebar warns when the default passcode is still active.
+- Lock administrator session clears the unlock state.
+
+Capabilities:
+- Add, edit, activate, and deactivate courses.
+- Schedule, start, and close class sessions.
+- Browse, search, and filter attendance records.
+- Record manual attendance with a mandatory reason.
+- Correct records with a mandatory reason and immutable audit history.
+- Export a session's attendance to CSV.
+
+Important: privileged service methods also check AdminActor authorization in
+code, not only in the UI. The UI is not the only line of defence.
+
+--------------------------------------------------------------------------------
+9. ADMINISTRATOR CREDENTIALS (AS FOUND IN THE EXISTING PROJECT)
+--------------------------------------------------------------------------------
+The project stores the administrator passcode as configuration, not as a hashed
+account password:
+
+- Default administrator passcode: admin123
+- Environment variable override: FACE_ATTENDANCE_ADMIN_PASSCODE
+- Default/typical admin name: admin (the name is only an audit label; any
+  non-empty name is accepted)
+- Source of the default: DEFAULT_ADMIN_PASSCODE in src/config.py
+- Documented in docs/ATTENDANCE.md
+
+These credentials are intentionally documented because they already exist in
+the project and are needed to use the admin panel. They are the project's
+existing development defaults, not newly invented credentials.
+
+Because the passcode is not stored as a hash, no password recovery or hash
+reset is needed. To change it, set the environment variable and restart the app:
+
+  export FACE_ATTENDANCE_ADMIN_PASSCODE="choose-a-strong-passcode"
+  streamlit run app.py
+
+Set this value for any shared, networked, or production deployment. This pass
+added the default-passcode warning and the failed-attempt lockout to reduce the
+risk of the default value being used unnoticed.
+
+--------------------------------------------------------------------------------
+10. TESTING PERFORMED IN THIS PASS
+--------------------------------------------------------------------------------
+Automated tests:
+- Full suite: 92 passed (was 88 before this pass).
+- Added regression tests for:
+  - pre-normalized template matching being numerically equivalent to the
+    original pairwise cosine implementation;
+  - zero-norm template rejection;
+  - recognition reusing caller-supplied detections (no duplicate YuNet pass);
+  - CSV formula-injection neutralisation.
+
+UI smoke tests:
+- All five Streamlit entry points were executed with
+  streamlit.testing.v1.AppTest. Each page rendered with zero exceptions and
+  zero error elements:
+    app.py
+    pages/1_Recognition.py
+    pages/2_Liveness.py
+    pages/3_Live_Attendance.py
+    pages/4_Attendance_Admin.py
+
+Model checks:
+- python scripts/test_models.py verified all three model files, loaded them on
+  CPU, and ran one detection/embedding/anti-spoofing smoke test successfully.
+- python scripts/download_models.py --verify-only confirmed the pinned sizes
+  and SHA-256 hashes for YuNet, SFace, and MiniFASNetV2.
+
+Not tested automatically:
+- A physical 10-sample webcam enrollment by a real person was not performed in
+  this automated pass, because it requires a human in front of the camera. The
+  same capture/service path is covered by tests using real image frames.
+- Real-world recognition/liveness accuracy was not measured because no
+  consented validation or presentation-attack dataset was provided.
+- Low-end hardware performance was reasoned about and optimised, but no
+  specific low-RAM device was available for benchmark runs.
+
+--------------------------------------------------------------------------------
+11. SUMMARY OF IMPROVEMENTS AND BUG FIXES IN THIS PASS
+--------------------------------------------------------------------------------
+
+Bug fixes:
+1. Liveness page camera stop was irreversible. After pressing Stop camera, the
+   page returned before drawing its controls, so "Retry camera" did not exist.
+   Controls are now always rendered, and a Retry camera button and automatic
+   camera restart on "New liveness check" were added.
+2. Recognition page had the same irreversible-stop bug. The Retry camera and
+   Stop camera buttons now remain available in both states.
+3. Live Attendance and Attendance Admin could crash with an unhandled
+   exception during service/model/database initialisation. Both now show a
+   readable error and stop gracefully.
+4. ThreadedCamera could resurrect an old camera thread: stop() timed out, then
+   start() cleared the shared stop event and the old reader resumed. Each run
+   now uses a fresh event and the stop path is race-safe.
+5. Student deletion could report failure after a successful commit if a
+   best-effort VACUUM encountered a busy database. The vacuum is now wrapped
+   and treated as best-effort; the committed deletion is not misreported.
+6. Unused/duplicate per-page camera resources were removed. Previously,
+   navigating between pages could load a second face model and try to open a
+   second handle to the same physical camera. A shared resource module now
+   provides one database, one face encoder, one MiniFASNet detector, and one
+   camera manager for the whole process.
+7. Streamlit deprecation warnings from use_container_width were removed by
+   migrating to the current width="stretch"/"content" API.
+8. Attendance Admin could be brute-forced without any delay. A five-attempt
+   lockout and a default-passcode warning were added.
+
+Performance and low-end-device improvements:
+1. Face templates are L2-normalized once when loaded instead of being
+   re-validated and re-normalized for every comparison on every frame.
+   Matching is now a single probe normalization plus dot products.
+2. The live-attendance pipeline no longer runs YuNet twice per frame. The
+   liveness step's single-face detection is reused by recognition.
+3. The background camera thread no longer busy-spins with a fixed 10 ms sleep;
+   it reads at a configurable target FPS (30 by default) and wakes immediately
+   on stop.
+4. The database, face encoder, anti-spoofing model, and camera are shared across
+   Streamlit pages instead of being loaded per page, reducing RAM use and
+   avoiding duplicate model loads.
+5. Streamlit file watching and usage telemetry are disabled in
+   .streamlit/config.toml to reduce idle CPU and unnecessary network activity.
+6. Liveness preview interval was relaxed slightly to reduce inference load.
+7. Face-model access is serialized with a lock so concurrent sessions cannot
+   corrupt YuNet's per-frame input size.
+
+Security and robustness improvements:
+1. CSV export neutralises spreadsheet formula injection (cells starting with
+   =, +, -, @, TAB, CR).
+2. Administrator lockout after repeated failed passcodes.
+3. Warning shown while the development default passcode is active.
+4. Best-effort database vacuum after deletion cannot mask a successful commit.
+5. Input validation already present for registration, courses, sessions,
+   search, status, reasons, and dates was preserved.
+
+Code quality:
+1. New src/ui/resources.py centralizes shared cached resources.
+2. Cleaner, documented ThreadedCamera lifecycle.
+3. New regression tests for the optimisation and CSV hardening.
+4. Requirements updated to Streamlit >= 1.49 for the current width API.
+5. This documentation file and README link.
+
+No existing feature, database table, API, or integration was removed.
+
+--------------------------------------------------------------------------------
+12. KNOWN LIMITATIONS
+--------------------------------------------------------------------------------
+- Recognition and liveness thresholds are uncalibrated starting values. No
+  real accuracy or APCER/BPCER evaluation was performed because no consented
+  validation data was supplied.
+- Active liveness uses 2-D landmark and eye-texture heuristics. It is not a
+  depth sensor, IR camera, or true 3-D structure check, and an interactive
+  replay can potentially pass it.
+- MiniFASNetV2 output is evidence from a pretrained model, not proof of
+  reliable spoof detection.
+- Administrator authentication is one shared passcode, not per-user identity.
+  It is suitable for a single station; put the app behind institutional
+  authentication for multi-user or networked deployment.
+- The browser-snapshot fallback is a single image. It can show a passive score,
+  but active liveness normally requires a live sequence, so it is not a full
+  liveness verification.
+- The app is designed for one camera / one station. The shared camera manager
+  intentionally allows only one physical camera at a time.
+- A duplicate-identity check (same person enrolled under two roll numbers) is
+  not implemented; such duplicates can become ambiguous.
+- Recognition is linear in the number of enrolled templates. The 15-second
+  template cache and normalized-vector matching keep this small, but very large
+  galleries will still cost more CPU.
+- No temporal voting/smoothing is applied across recognition frames.
+- Streamlit session state and cached resources are process-wide. On a
+  multi-session deployment, liveness state is shared; this is why single-station
+  use is assumed.
+- The model files are large (about 39 MB total) and the CPU PyTorch runtime is
+  much larger. First load is slower than steady state.
+- Existing data in data/attendance.db belongs to the local environment. Back it
+  up together with the encryption key before moving machines.
+
+--------------------------------------------------------------------------------
+13. BACKUP, MIGRATION AND RESET INSTRUCTIONS
+--------------------------------------------------------------------------------
+Backup the database and key together:
+  .venv/bin/python -c \
+    "from src.db.database import Database; Database().backup_to('data/attendance.backup.db')"
+  cp ~/.config/face-attendance/embedding.key /safe/location/
+
+The database key is required to decrypt embeddings. Without it, recognition and
+attendance for existing students cannot work; students must re-enroll.
+
+Schema migration:
+- Database.initialize() applies src/db/schema.sql idempotently and sets
+  PRAGMA user_version = 1. Existing students/embeddings/consent rows are never
+  dropped or overwritten.
+- A database with a newer schema version than the application is refused with a
+  clear error rather than downgraded in place.
+
+Change the administrator passcode:
+  export FACE_ATTENDANCE_ADMIN_PASSCODE="strong-value"
+  streamlit run app.py
+
+Reset a forgotten administrator passcode:
+- There is no hashed password to recover. The passcode is read from the
+  environment at each verification. Set FACE_ATTENDANCE_ADMIN_PASSCODE to a new
+  value and restart the application.
+- If the variable is unset, the development default admin123 is used.
+
+--------------------------------------------------------------------------------
+14. TROUBLESHOOTING
+--------------------------------------------------------------------------------
+"Could not open camera index 0"
+- Check the webcam is connected and not used by another application.
+- Check OS permission for /dev/video*.
+- Try another camera index in Live Attendance or the CLI --camera flag.
+- Use the browser-snapshot fallback or run the CLI from a graphical session.
+
+"Encryption key not found" / decryption error
+- Restore the original key file used during enrollment. Do not create a new key
+  for a database that already contains embeddings; a new key cannot decrypt
+  them. If the original key is lost, re-enroll the students.
+
+"Model verification failed"
+- Run python scripts/download_models.py. The downloader refuses substituted or
+  incomplete files. Check that models/ is not partially copied.
+
+Streamlit page is slow on a low-end device
+- Use one page/camera at a time and press Stop camera when leaving a live view.
+- Keep the recognition gallery small, reduce camera resolution, and close other
+  applications.
+- Lower the sidebar thresholds only for testing; threshold changes do not
+  reduce model cost.
+- File watching is already disabled in .streamlit/config.toml.
+
+Admin panel says too many failed attempts
+- Wait 30 seconds. The lockout is per browser session.
+
+--------------------------------------------------------------------------------
+15. READY-TO-RUN STATUS
+--------------------------------------------------------------------------------
+The project in this directory is ready to run with the existing .venv:
+  cd "/home/adil/Downloads/AI/ASS 4"
+  source .venv/bin/activate
+  streamlit run app.py
+
+Models are present and verified. The local database and encryption key already
+exist in this environment. For a fresh machine, follow section 3.
+
+================================================================================
+END OF DOCUMENTATION
+================================================================================

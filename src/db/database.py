@@ -103,9 +103,17 @@ class Database:
         return target
 
     def vacuum(self) -> None:
-        """Rebuild the DB so deleted pages are not left behind."""
-        with self.connect() as conn:
-            conn.execute("VACUUM")
+        """Rebuild the DB so deleted pages are not left behind.
+
+        VACUUM needs an exclusive lock, so it can fail while another reader is
+        active. The error is translated to a normal application error; callers
+        that have already committed a deletion can treat it as best-effort.
+        """
+        try:
+            with self.connect() as conn:
+                conn.execute("VACUUM")
+        except sqlite3.Error as exc:
+            raise ApplicationError(f"Database vacuum failed: {exc}") from exc
 
     def table_names(self) -> list[str]:
         with self.connect() as conn:

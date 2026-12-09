@@ -3,5 +3,5 @@
 opencv-contrib-python>=4.8,<6
 numpy>=1.24,<3
 cryptography>=42
-streamlit>=1.39
+streamlit>=1.49
 pytest>=8

@@ -247,8 +247,15 @@ class RecognitionService:
         *,
         threshold: float | None = None,
         ambiguity_margin: float | None = None,
+        detected_faces: list[DetectedFace] | None = None,
     ) -> FrameRecognition:
-        """Detect every face, embed it and apply the matching policy."""
+        """Detect every face, embed it and apply the matching policy.
+
+        ``detected_faces`` lets callers that already ran the same detector on
+        this frame (for example the live-attendance liveness step) reuse those
+        detections and avoid a second YuNet pass. Pass ``None`` for the normal
+        detect-then-recognise path.
+        """
         started = time.perf_counter()
         chosen_threshold, chosen_margin = self._resolve_policy(
             threshold, ambiguity_margin
@@ -256,7 +263,11 @@ class RecognitionService:
         templates = self.load_templates()
 
         with self._model_lock:
-            faces = self.encoder.detect(frame)
+            faces = (
+                list(detected_faces)
+                if detected_faces is not None
+                else self.encoder.detect(frame)
+            )
             recognitions: list[FaceRecognition] = []
             for face in faces:
                 try:

@@ -6,6 +6,7 @@ This module reuses the verified loaders and does not duplicate model code.
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass
 
 import cv2
@@ -47,6 +48,11 @@ class FaceEncoder:
         self.detector = detector
         self.recognizer = recognizer
         self.embedding_dimension = int(embedding_dimension)
+        # YuNet keeps the most recent input size on the detector object, so
+        # concurrent detect() calls from two Streamlit sessions could make a
+        # frame use another frame's size. Serialise model access; inference is
+        # already CPU-bound and single-station.
+        self._lock = threading.Lock()
 
     @classmethod
     def from_pretrained(
@@ -60,8 +66,9 @@ class FaceEncoder:
         self._validate_frame(frame)
         height, width = frame.shape[:2]
         try:
-            self.detector.setInputSize((int(width), int(height)))
-            _, faces = self.detector.detect(frame)
+            with self._lock:
+                self.detector.setInputSize((int(width), int(height)))
+                _, faces = self.detector.detect(frame)
         except cv2.error as exc:
             raise FrameValidationError(f"YuNet detection failed: {exc}") from exc
 
@@ -89,7 +96,8 @@ class FaceEncoder:
             raise FrameValidationError("face must be a DetectedFace")
 
         try:
-            aligned = self.recognizer.alignCrop(frame, face.row)
+            with self._lock:
+                aligned = self.recognizer.alignCrop(frame, face.row)
         except cv2.error as exc:
             raise FrameValidationError(f"SFace alignment failed: {exc}") from exc
 
@@ -100,7 +108,8 @@ class FaceEncoder:
             )
 
         try:
-            feature = self.recognizer.feature(aligned)
+            with self._lock:
+                feature = self.recognizer.feature(aligned)
         except cv2.error as exc:
             raise FrameValidationError(f"SFace feature extraction failed: {exc}") from exc
 

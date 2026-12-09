@@ -79,6 +79,16 @@ def resolve_admin_passcode() -> str:
     return DEFAULT_ADMIN_PASSCODE
 
 
+def using_default_admin_passcode() -> bool:
+    """True when no deployment passcode has been configured.
+
+    The default exists only so a local single-station install can be started
+    without extra setup. The admin UI shows a warning in this case.
+    """
+    env_value = os.environ.get(ADMIN_PASSCODE_ENV)
+    return not (env_value is not None and env_value.strip())
+
+
 @dataclass(frozen=True)
 class EnrollmentSettings:
     """Quality gates and enrollment policy.

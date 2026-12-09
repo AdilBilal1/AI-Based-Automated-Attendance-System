@@ -6,6 +6,7 @@ logging and CSV formatting live in ``src.attendance.service``.
 
 from __future__ import annotations
 
+import time
 from datetime import date, time as dt_time
 
 import streamlit as st
@@ -16,19 +17,22 @@ from src.attendance.service import (
     AttendanceService,
     verify_admin_passcode,
 )
-from src.config import resolve_db_path
+from src.config import using_default_admin_passcode
 from src.db.attendance_repositories import ATTENDANCE_STATUSES
-from src.db.database import Database
 from src.errors import ApplicationError
+from src.ui.resources import get_database
 
 ADMIN_SESSION_KEY = "attendance_admin_actor"
+ADMIN_ATTEMPTS_KEY = "attendance_admin_failed_attempts"
+ADMIN_LOCK_UNTIL_KEY = "attendance_admin_lock_until"
+
+MAX_ADMIN_ATTEMPTS = 5
+ADMIN_LOCK_SECONDS = 30.0
 
 
 @st.cache_resource(show_spinner=False)
 def _get_service() -> AttendanceService:
-    database = Database(resolve_db_path())
-    database.initialize()
-    return AttendanceService(database)
+    return AttendanceService(get_database())
 
 
 def _render_admin_gate() -> AdminActor | None:
@@ -37,10 +41,28 @@ def _render_admin_gate() -> AdminActor | None:
         st.subheader("Administrator access")
         if isinstance(actor, AdminActor) and actor.is_admin:
             st.success(f"Unlocked as **{actor.username}**")
-            if st.button("Lock administrator session", use_container_width=True):
+            if st.button("Lock administrator session", width="stretch"):
                 st.session_state.pop(ADMIN_SESSION_KEY, None)
+                st.session_state.pop(ADMIN_ATTEMPTS_KEY, None)
+                st.session_state.pop(ADMIN_LOCK_UNTIL_KEY, None)
                 st.rerun()
             return actor
+
+        if using_default_admin_passcode():
+            st.warning(
+                "The default administrator passcode is active. Set "
+                "`FACE_ATTENDANCE_ADMIN_PASSCODE` before using this on a shared "
+                "or networked machine."
+            )
+
+        lock_until = float(st.session_state.get(ADMIN_LOCK_UNTIL_KEY, 0.0))
+        now = time.monotonic()
+        if now < lock_until:
+            st.error(
+                f"Too many failed attempts. Try again in "
+                f"{lock_until - now:.0f} second(s)."
+            )
+            return None
 
         with st.form("admin_unlock_form"):
             username = st.text_input("Admin name", value="admin")
@@ -50,17 +72,36 @@ def _render_admin_gate() -> AdminActor | None:
                 help="Configured via FACE_ATTENDANCE_ADMIN_PASSCODE.",
             )
             submitted = st.form_submit_button(
-                "Unlock admin controls", use_container_width=True
+                "Unlock admin controls", width="stretch"
             )
             if submitted:
                 if not username.strip():
                     st.error("Admin name is required.")
                 elif verify_admin_passcode(passcode):
+                    st.session_state.pop(ADMIN_ATTEMPTS_KEY, None)
+                    st.session_state.pop(ADMIN_LOCK_UNTIL_KEY, None)
                     unlocked = AdminActor(username=username.strip(), is_admin=True)
                     st.session_state[ADMIN_SESSION_KEY] = unlocked
                     st.rerun()
                 else:
-                    st.error("Invalid administrator passcode.")
+                    attempts = int(st.session_state.get(ADMIN_ATTEMPTS_KEY, 0)) + 1
+                    st.session_state[ADMIN_ATTEMPTS_KEY] = attempts
+                    if attempts >= MAX_ADMIN_ATTEMPTS:
+                        st.session_state[ADMIN_ATTEMPTS_KEY] = 0
+                        st.session_state[ADMIN_LOCK_UNTIL_KEY] = (
+                            time.monotonic() + ADMIN_LOCK_SECONDS
+                        )
+                        st.error(
+                            "Invalid administrator passcode. Too many failed "
+                            f"attempts; locked for {ADMIN_LOCK_SECONDS:.0f} seconds."
+                        )
+                    else:
+                        remaining = MAX_ADMIN_ATTEMPTS - attempts
+                        st.error(
+                            "Invalid administrator passcode. "
+                            f"{remaining} attempt(s) remaining before a "
+                            "temporary lock."
+                        )
     return None
 
 
@@ -105,7 +146,7 @@ def _render_courses_tab(
             }
             for c in courses
         ],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -213,7 +254,7 @@ def _render_sessions_tab(
             }
             for s in sessions
         ],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -231,7 +272,7 @@ def _render_sessions_tab(
         )
         col_start, col_close = st.columns(2)
         with col_start:
-            if st.button("Start session", use_container_width=True):
+            if st.button("Start session", width="stretch"):
                 try:
                     service.start_session(actor, int(selected_id))
                     st.success(f"Session #{selected_id} is now active.")
@@ -239,7 +280,7 @@ def _render_sessions_tab(
                 except ApplicationError as exc:
                     st.error(str(exc))
         with col_close:
-            if st.button("Close session", use_container_width=True):
+            if st.button("Close session", width="stretch"):
                 try:
                     service.close_session(actor, int(selected_id))
                     st.success(f"Session #{selected_id} is now closed.")
@@ -328,7 +369,7 @@ def _render_records_tab(service: AttendanceService) -> None:
             }
             for r in rows
         ],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
 
@@ -469,7 +510,7 @@ def _render_corrections_tab(
                 }
                 for h in history
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -495,7 +536,7 @@ def _render_export_tab(service: AttendanceService) -> None:
         data=csv_payload,
         file_name=filename,
         mime="text/csv",
-        use_container_width=False,
+        width="content",
     )
     if rows:
         st.dataframe(
@@ -510,7 +551,7 @@ def _render_export_tab(service: AttendanceService) -> None:
                 }
                 for r in rows
             ],
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
 
@@ -522,7 +563,17 @@ def render() -> None:
         "audited administrator corrections, and export CSV reports."
     )
 
-    service = _get_service()
+    with st.spinner("Opening attendance database..."):
+        try:
+            service = _get_service()
+        except Exception as exc:
+            st.error(
+                "Could not open the attendance database. "
+                f"{type(exc).__name__}: {exc}"
+            )
+            st.stop()
+            return
+
     actor = _render_admin_gate()
 
     tabs = st.tabs(

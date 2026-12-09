@@ -6,19 +6,20 @@ attendance and never writes frames or face images.
 
 from __future__ import annotations
 
-import atexit
-
 import cv2
 import numpy as np
 import streamlit as st
 
 from src.config import LivenessSettings
-from src.enrollment.face_encoder import FaceEncoder
 from src.errors import ApplicationError
 from src.liveness.combined import LivenessStatus
-from src.liveness.passive import PassiveLivenessDetector
-from src.liveness.service import FrameLivenessResult, LivenessService
+from src.liveness.service import LivenessService
 from src.liveness.visualize import draw_liveness_result
+from src.ui.resources import (
+    get_camera_manager,
+    get_encoder,
+    get_passive_detector,
+)
 from src.ui.threaded_camera import ThreadedCamera
 
 CAMERA_ENABLED_KEY = "liveness_camera_enabled"
@@ -28,16 +29,9 @@ STARTED_KEY = "liveness_started"
 @st.cache_resource(show_spinner=False)
 def _get_service() -> tuple[LivenessService, LivenessSettings]:
     settings = LivenessSettings.from_env()
-    encoder = FaceEncoder.from_pretrained()
-    detector = PassiveLivenessDetector.from_pretrained(settings)
+    encoder = get_encoder()
+    detector = get_passive_detector()
     return LivenessService(encoder, detector, settings), settings
-
-
-@st.cache_resource(show_spinner=False)
-def _get_camera(index: int = 0) -> ThreadedCamera:
-    camera = ThreadedCamera(index)
-    atexit.register(camera.stop)
-    return camera
 
 
 def _render_live(
@@ -45,13 +39,14 @@ def _render_live(
     camera: ThreadedCamera,
     threshold: float,
 ) -> None:
-    if not st.session_state.get(CAMERA_ENABLED_KEY, True):
+    camera_enabled = bool(st.session_state.get(CAMERA_ENABLED_KEY, True))
+    if camera_enabled:
+        if not camera.is_running:
+            camera.start()
+    else:
         st.info("Camera is stopped. Click **Retry camera** to resume.")
-        return
-    if not camera.is_running:
-        camera.start()
 
-    @st.fragment(run_every=0.2)
+    @st.fragment(run_every=0.25)
     def live_fragment() -> None:
         frame, camera_error = camera.latest_frame()
         if camera_error:
@@ -76,7 +71,7 @@ def _render_live(
         st.image(
             cv2.cvtColor(preview, cv2.COLOR_BGR2RGB),
             channels="RGB",
-            use_container_width=True,
+            width="stretch",
         )
 
         active = result.active
@@ -143,15 +138,25 @@ def _render_live(
             "model and landmark checks; CPU). No attendance was recorded."
         )
 
-    live_fragment()
+    if camera_enabled:
+        live_fragment()
 
-    col1, col2 = st.columns(2)
+    col1, col2, col3 = st.columns(3)
     with col1:
         if st.button("New liveness check", key="liveness_restart"):
             service.reset()
             st.session_state[STARTED_KEY] = True
+            st.session_state[CAMERA_ENABLED_KEY] = True
+            camera.stop()
+            camera.start()
             st.rerun()
     with col2:
+        if st.button("Retry camera", key="liveness_retry_camera"):
+            st.session_state[CAMERA_ENABLED_KEY] = True
+            camera.stop()
+            camera.start()
+            st.rerun()
+    with col3:
         if st.button("Stop camera", key="liveness_stop_camera"):
             st.session_state[CAMERA_ENABLED_KEY] = False
             camera.stop()
@@ -195,7 +200,7 @@ def _render_snapshot(
         st.image(
             cv2.cvtColor(preview, cv2.COLOR_BGR2RGB),
             channels="RGB",
-            use_container_width=True,
+            width="stretch",
         )
         if result.passive is not None:
             st.write(
@@ -272,6 +277,6 @@ def render() -> None:
             st.session_state[CAMERA_ENABLED_KEY] = True
             st.rerun()
     else:
-        camera = _get_camera(0)
+        camera = get_camera_manager().get(0)
         _render_live(service, camera, threshold)
         _render_snapshot(service, threshold)
