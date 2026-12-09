@@ -1,7 +1,17 @@
-# Core requirements for the registration/enrollment phase.
-# PyTorch CPU is installed separately from requirements-torch-cpu.txt.
+# Core requirements for the Streamlit app (registration, recognition,
+# liveness and attendance).
+#
+# The headless OpenCV build is used because Streamlit Community Cloud has no
+# desktop GUI. It still provides FaceDetectorYN, FaceRecognizerSF and webcam
+# VideoCapture support for local use.
+#
+# PyTorch is only used by MiniFASNetV2 passive anti-spoofing. The CPU wheel is
+# installed from PyTorch's index so Streamlit Community Cloud does not pull the
+# much larger CUDA build. Keep the Python version at 3.12 in the app settings.
+--extra-index-url https://download.pytorch.org/whl/cpu
+
 opencv-contrib-python-headless>=4.8,<6
 numpy>=1.24,<3
 cryptography>=42
 streamlit>=1.49
-pytest>=8
+torch==2.15.0+cpu

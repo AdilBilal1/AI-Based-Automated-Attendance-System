@@ -1,4 +1,5 @@
-# CPU-only PyTorch for MiniFASNetV2.
-# Usage: pip install -r requirements-torch-cpu.txt
---index-url https://download.pytorch.org/whl/cpu
-torch==2.15.0+cpu
+# Backwards-compatible shim.
+# CPU PyTorch is now pinned in requirements.txt so Streamlit Community Cloud
+# installs it automatically. `pip install -r requirements-torch-cpu.txt`
+# continues to work for existing local setups.
+-r requirements.txt

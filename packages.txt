@@ -1,0 +1,3 @@
+# Debian packages needed by OpenCV on Streamlit Community Cloud.
+libgl1
+libglib2.0-0

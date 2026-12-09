@@ -47,6 +47,7 @@ python -m pytest tests -q
 ## Documentation
 
 - [Complete project documentation](PROJECT_DOCUMENTATION.txt)
+- [Streamlit Community Cloud deployment](docs/DEPLOYMENT.md)
 - [Pretrained model sources and licenses](docs/MODELS.md)
 - [Phase 2 enrollment design and operations](docs/ENROLLMENT.md)
 - [Phase 3 recognition, thresholds and evaluation](docs/RECOGNITION.md)

@@ -232,10 +232,11 @@ cd "/home/adil/Downloads/AI/ASS 4"
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
-pip install -r requirements.txt
-pip install -r requirements-torch-cpu.txt
+pip install -r requirements.txt          # includes CPU PyTorch
+pip install -r requirements-dev.txt      # only needed to run the tests
 
-The three model files are normally already in models/:
+The three model files are committed in models/ and are also present in a
+normal local checkout:
   face_detection_yunet_2023mar.onnx
   face_recognition_sface_2021dec.onnx
   2.7_80x80_MiniFASNetV2.pth
@@ -310,12 +311,14 @@ src/
   ui/                          Streamlit pages, shared resources, camera
 scripts/                       CLI enrollment, recognition, evaluation, models
 tests/                         92 automated tests
-models/                       Pretrained weights and checksums
-docs/                         Phase-specific design documents
+models/                       Pretrained weights (tracked for cloud deploy) + checksums
+docs/                         Phase-specific design and deployment documents
 data/                         Local SQLite database (gitignored)
 .streamlit/config.toml        Low-end defaults (no file watcher, no telemetry)
-requirements.txt              Core Python dependencies
-requirements-torch-cpu.txt    CPU PyTorch wheel
+requirements.txt              Core deps incl. CPU PyTorch (Streamlit Cloud)
+requirements-dev.txt          Test dependencies (pytest)
+requirements-torch-cpu.txt    Backwards-compatible shim -> requirements.txt
+packages.txt                  apt packages for OpenCV on Streamlit Cloud
 PROJECT_DOCUMENTATION.txt     This document
 
 --------------------------------------------------------------------------------
@@ -660,6 +663,15 @@ The project in this directory is ready to run with the existing .venv:
 
 Models are present and verified. The local database and encryption key already
 exist in this environment. For a fresh machine, follow section 3.
+
+Streamlit Community Cloud deployment is live at:
+  https://ai-based-automated-attendance-system.streamlit.app/
+
+The cloud build uses app.py on the main branch, Python 3.12, requirements.txt
+(which now installs the CPU PyTorch wheel automatically), packages.txt for
+OpenCV's system libraries, and the model weights committed under models/.
+See docs/DEPLOYMENT.md for the cloud steps, reboot instructions and the
+no-webcam / ephemeral-storage limitations of Community Cloud.
 
 ================================================================================
 END OF DOCUMENTATION

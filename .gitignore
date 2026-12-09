@@ -5,11 +5,8 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 
-# Downloaded model weights are reproducible from scripts/download_models.py.
-models/*.onnx
-models/*.pth
-models/*.pt
-models/*.bin
+# Model weights are committed so Streamlit Community Cloud can run the app
+# without a separate download step. Verify them with scripts/download_models.py.
 
 # Build/distribution archives
 *.zip
