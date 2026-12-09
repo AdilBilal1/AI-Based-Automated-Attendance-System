@@ -7,8 +7,10 @@ attendance management.
 ## Quick start
 
 ```bash
-cd "/home/adil/Downloads/AI/ASS 4"
-source .venv/bin/activate
+cd /path/to/this/project          # e.g. the cloned repository root
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements-torch-cpu.txt -r requirements.txt
+python scripts/download_models.py # fetch + checksum-verify model weights
 streamlit run app.py
 ```
 

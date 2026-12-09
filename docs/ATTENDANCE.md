@@ -75,8 +75,10 @@ existing records.
 
 Privileged operations in **Attendance Admin** (`pages/4_Attendance_Admin.py`)
 and `AttendanceService` require an authenticated `AdminActor` unlocked with the
-administrator passcode (`FACE_ATTENDANCE_ADMIN_PASSCODE`, defaulting to
-`admin123` for local development if unset—override this in deployment).
+administrator passcode (`FACE_ATTENDANCE_ADMIN_PASSCODE`). There is **no
+default passcode**: if the environment variable is unset, the admin gate stays
+locked and rejects every attempt until an operator configures a strong
+passcode.
 
 - **Manual fallback**: When the webcam or face recognition fails, an
   administrator can record `present`, `late`, `excused`, or `absent` manually
@@ -90,7 +92,7 @@ administrator passcode (`FACE_ATTENDANCE_ADMIN_PASSCODE`, defaulting to
 ## 5. Running the application and exporting CSV
 
 ```bash
-cd "/home/adil/Downloads/AI/ASS 4"
+cd /path/to/this/project
 export FACE_ATTENDANCE_ADMIN_PASSCODE="your-strong-passcode"
 .venv/bin/streamlit run app.py
 ```

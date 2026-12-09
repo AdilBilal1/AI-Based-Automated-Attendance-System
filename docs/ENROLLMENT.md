@@ -124,7 +124,7 @@ exists.
 ## Run the registration interface
 
 ```bash
-cd "/home/adil/Downloads/AI/ASS 4"
+cd /path/to/this/project
 source .venv/bin/activate
 streamlit run app.py
 ```

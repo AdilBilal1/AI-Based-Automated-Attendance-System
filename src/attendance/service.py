@@ -87,8 +87,14 @@ class AttendanceMarkOutcome:
 
 
 def verify_admin_passcode(passcode: str) -> bool:
-    """Constant-time check against the configured administrator passcode."""
+    """Constant-time check against the configured administrator passcode.
+
+    Returns ``False`` when no passcode is configured so the admin area stays
+    locked by default instead of accepting a hardcoded fallback.
+    """
     expected = resolve_admin_passcode()
+    if not expected:
+        return False
     return hmac.compare_digest(passcode.strip(), expected)
 
 

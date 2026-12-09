@@ -123,7 +123,7 @@ No attendance, database, enrollment or dashboard code was added.
 ### CPU-only environment
 
 ```bash
-cd "/home/adil/Downloads/AI/ASS 4"
+cd /path/to/this/project
 python3.12 -m venv .venv
 source .venv/bin/activate
 

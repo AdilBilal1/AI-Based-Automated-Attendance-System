@@ -18,7 +18,7 @@ from src.attendance.service import (
     AttendanceService,
     verify_admin_passcode,
 )
-from src.config import LivenessSettings, RecognitionSettings
+from src.config import LivenessSettings, RecognitionSettings, resolve_admin_passcode
 from src.db.attendance_repositories import AttendanceRepository
 from src.db.database import Database
 from src.db.repositories import ConsentRepository, EmbeddingRepository, StudentRepository
@@ -680,3 +680,12 @@ def test_admin_passcode_verification(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FACE_ATTENDANCE_ADMIN_PASSCODE", "s3cr3t-pass")
     assert verify_admin_passcode("s3cr3t-pass") is True
     assert verify_admin_passcode("wrong") is False
+
+
+def test_admin_passcode_is_locked_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a configured passcode the admin gate must reject everything."""
+    monkeypatch.delenv("FACE_ATTENDANCE_ADMIN_PASSCODE", raising=False)
+    assert resolve_admin_passcode() is None
+    assert verify_admin_passcode("") is False
+    assert verify_admin_passcode("admin123") is False
+    assert verify_admin_passcode("anything") is False

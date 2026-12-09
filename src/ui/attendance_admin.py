@@ -16,7 +16,7 @@ from src.attendance.service import (
     AttendanceService,
     verify_admin_passcode,
 )
-from src.config import resolve_db_path
+from src.config import resolve_admin_passcode, resolve_db_path
 from src.db.attendance_repositories import ATTENDANCE_STATUSES
 from src.db.database import Database
 from src.errors import ApplicationError
@@ -53,7 +53,14 @@ def _render_admin_gate() -> AdminActor | None:
                 "Unlock admin controls", use_container_width=True
             )
             if submitted:
-                if not username.strip():
+                if resolve_admin_passcode() is None:
+                    st.error(
+                        "Administrator access is not configured. Set the "
+                        "FACE_ATTENDANCE_ADMIN_PASSCODE environment variable "
+                        "to unlock admin controls; there is no default "
+                        "passcode."
+                    )
+                elif not username.strip():
                     st.error("Admin name is required.")
                 elif verify_admin_passcode(passcode):
                     unlocked = AdminActor(username=username.strip(), is_admin=True)

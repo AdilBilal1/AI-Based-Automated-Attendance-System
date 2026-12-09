@@ -18,7 +18,10 @@ DEFAULT_KEY_PATH = Path.home() / ".config" / "face-attendance" / "embedding.key"
 DB_PATH_ENV = "FACE_ATTENDANCE_DB_PATH"
 KEY_PATH_ENV = "FACE_ATTENDANCE_KEY_FILE"
 ADMIN_PASSCODE_ENV = "FACE_ATTENDANCE_ADMIN_PASSCODE"
-DEFAULT_ADMIN_PASSCODE = "admin123"
+# There is intentionally no default passcode. Shipping a known fallback such as
+# "admin123" turns every forgotten configuration into a hardcoded backdoor, so
+# the admin gate stays locked until an operator sets the environment variable.
+DEFAULT_ADMIN_PASSCODE: str | None = None
 
 # Recognition threshold environment variables. The threshold can also be set
 # in the Streamlit sidebar or with the CLI --threshold flag.
@@ -71,8 +74,13 @@ def resolve_key_path(path: str | os.PathLike[str] | None = None) -> Path:
     return DEFAULT_KEY_PATH.expanduser().resolve()
 
 
-def resolve_admin_passcode() -> str:
-    """Return the configured administrator passcode (never log or display)."""
+def resolve_admin_passcode() -> str | None:
+    """Return the configured administrator passcode, or ``None`` if unset.
+
+    The passcode must come from ``FACE_ATTENDANCE_ADMIN_PASSCODE``; it is
+    never logged or displayed. When it is missing, callers must treat the
+    admin area as locked rather than falling back to a shared default.
+    """
     env_value = os.environ.get(ADMIN_PASSCODE_ENV)
     if env_value is not None and env_value.strip():
         return env_value.strip()

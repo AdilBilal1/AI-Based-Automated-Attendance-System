@@ -117,7 +117,7 @@ anything consequential.
 Streamlit:
 
 ```bash
-cd "/home/adil/Downloads/AI/ASS 4"
+cd /path/to/this/project
 source .venv/bin/activate
 streamlit run app.py
 ```
